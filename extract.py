@@ -12,6 +12,9 @@ from pathlib import Path
 
 from yt_dlp import YoutubeDL
 
+import transcribe
+import visual
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_ROOT = SCRIPT_DIR / "transcripts"
@@ -168,6 +171,89 @@ def fetch_subtitles(
     return info, candidates[0]
 
 
+def download_video(
+    url: str,
+    outdir: Path,
+    cookies_browser: str | None = None,
+    max_height: int = 720,
+) -> Path:
+    """Download the video-only stream (no audio needed for frame analysis)."""
+    h = max_height
+    opts = _build_ydl_opts(
+        cookies_browser,
+        {
+            "format": f"bv*[height<={h}][ext=mp4]/bv*[height<={h}]/b[height<={h}]",
+            "outtmpl": str(outdir / "%(id)s.%(ext)s"),
+        },
+    )
+    info = _run_with_cookie_fallback(opts, url, download=True)
+    candidates = [p for p in outdir.glob(f"{info['id']}.*") if p.suffix != ".part"]
+    if not candidates:
+        raise RuntimeError("video download produced no file")
+    return candidates[0]
+
+
+def download_audio(url: str, outdir: Path, cookies_browser: str | None = None) -> Path:
+    """Download the audio-only stream, for speech-to-text when no subtitles exist."""
+    opts = _build_ydl_opts(
+        cookies_browser,
+        {
+            "format": "ba/b",
+            "outtmpl": str(outdir / "%(id)s.audio.%(ext)s"),
+        },
+    )
+    info = _run_with_cookie_fallback(opts, url, download=True)
+    candidates = [p for p in outdir.glob(f"{info['id']}.audio.*") if p.suffix != ".part"]
+    if not candidates:
+        raise RuntimeError("audio download produced no file")
+    return candidates[0]
+
+
+def _clean_cue_line(line: str) -> str:
+    """Strip markup from one WebVTT text line."""
+    # Strip inline tags like <c>, <00:00:00.000>, <i>, etc.
+    s = re.sub(r"<[^>]+>", "", line)
+    # Strip cue settings like "align:start position:0%"
+    s = re.sub(r"\s+align:\S+", "", s)
+    s = re.sub(r"\s+position:\S+", "", s)
+    return html.unescape(s).strip()
+
+
+_VTT_TS = re.compile(r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})")
+
+
+def parse_vtt_cues(path: Path) -> list[tuple[float, str]]:
+    """Parse a WebVTT file into (start_seconds, text) lines, deduplicated.
+
+    Each line keeps the start time of the cue where it first appeared, so the
+    rolling repeats of YouTube auto-captions collapse onto their first timestamp.
+    """
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    cues: list[tuple[float, str]] = []
+    start: float | None = None
+    for line in raw.splitlines():
+        s = line.strip()
+        if "-->" in s:
+            m = _VTT_TS.search(s.split("-->")[0])
+            if m:
+                hh, mm, ss, ms = m.groups()
+                start = int(hh or 0) * 3600 + int(mm) * 60 + int(ss) + int(ms) / 1000
+            continue
+        # Header and metadata come before the first timing line
+        if start is None or not s or s.isdigit() or s.startswith("NOTE"):
+            continue
+        text = _clean_cue_line(s)
+        if not text:
+            continue
+        if cues and text in cues[-1][1]:
+            continue
+        if cues and cues[-1][1] in text:
+            cues[-1] = (cues[-1][0], text)
+            continue
+        cues.append((start, text))
+    return cues
+
+
 def parse_vtt(path: Path) -> str:
     """Parse a WebVTT file into clean deduplicated plain text."""
     raw = path.read_text(encoding="utf-8", errors="replace")
@@ -190,12 +276,7 @@ def parse_vtt(path: Path) -> str:
         # Skip NOTE blocks
         if s.startswith("NOTE"):
             continue
-        # Strip inline tags like <c>, <00:00:00.000>, <i>, etc.
-        s = re.sub(r"<[^>]+>", "", s)
-        # Strip cue settings like "align:start position:0%"
-        s = re.sub(r"\s+align:\S+", "", s)
-        s = re.sub(r"\s+position:\S+", "", s)
-        s = html.unescape(s).strip()
+        s = _clean_cue_line(s)
         if s:
             text_lines.append(s)
 
@@ -212,9 +293,12 @@ def parse_vtt(path: Path) -> str:
             continue
         deduped.append(line)
 
-    # Join into paragraphs: wrap by sentence boundaries for readability.
-    full = " ".join(deduped)
-    full = re.sub(r"\s+", " ", full).strip()
+    return to_paragraphs(" ".join(deduped))
+
+
+def to_paragraphs(text: str) -> str:
+    """Wrap flat text into paragraphs of ~4 sentences for readability."""
+    full = re.sub(r"\s+", " ", text).strip()
 
     # Break into paragraph-ish chunks every ~4 sentences for readability.
     sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", full)
@@ -250,7 +334,41 @@ def main() -> int:
         default="chrome",
         help="Browser to load cookies from (chrome, firefox, brave, edge, ...) or 'none' to disable. Helps avoid 429s.",
     )
+    ap.add_argument(
+        "--frames",
+        action="store_true",
+        help="Also download the video and produce frames, contact sheet, colour palette and a storyboard.",
+    )
+    ap.add_argument(
+        "--frame-interval",
+        type=float,
+        default=20.0,
+        help="Seconds between sampled frames (default: 20)",
+    )
+    ap.add_argument(
+        "--colors",
+        type=int,
+        default=8,
+        help="Number of colours in each palette (default: 8)",
+    )
+    ap.add_argument(
+        "--transcribe",
+        action="store_true",
+        help="When no subtitles exist, download the audio and transcribe it locally with faster-whisper.",
+    )
+    ap.add_argument(
+        "--whisper-model",
+        default=transcribe.DEFAULT_MODEL,
+        help=f"faster-whisper model size: tiny, base, small, medium, large-v3 (default: {transcribe.DEFAULT_MODEL})",
+    )
     args = ap.parse_args()
+
+    if args.frames:
+        try:
+            visual.require_ffmpeg()
+        except RuntimeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
 
     cookies_browser = None if args.cookies_from_browser.lower() == "none" else args.cookies_from_browser
 
@@ -269,16 +387,35 @@ def main() -> int:
             info, vtt = fetch_subtitles(args.url, chosen_lang, tmpdir, cookies_browser)
         except Exception as e:
             print(f"Error fetching subtitles: {e}", file=sys.stderr)
-            return 1
+            if not (args.frames or args.transcribe):
+                return 1
+            # Frames and speech-to-text don't need subtitles: carry on without them
+            info, vtt = probe, None
 
+        source, text_lang = None, None
         if vtt is None:
             print(
                 f"No '{chosen_lang}' subtitles (manual or auto) available for this video.",
                 file=sys.stderr,
             )
-            return 2
-
-        body = parse_vtt(vtt)
+            body, cues = None, []
+            if args.transcribe:
+                print(f"Transcribing audio with faster-whisper ({args.whisper_model})...", file=sys.stderr)
+                try:
+                    audio = download_audio(args.url, tmpdir, cookies_browser)
+                    text_lang, cues = transcribe.transcribe_audio(audio, args.whisper_model, args.lang)
+                    body = to_paragraphs(" ".join(text for _, text in cues))
+                    source = f"whisper:{args.whisper_model}"
+                except Exception as e:
+                    print(f"Error during transcription: {e}", file=sys.stderr)
+                    if not args.frames:
+                        return 1
+            elif not args.frames:
+                return 2
+        else:
+            body = parse_vtt(vtt)
+            cues = parse_vtt_cues(vtt)
+            source, text_lang = "subtitles", chosen_lang
 
     title = info.get("title", "Unknown Title")
     channel = info.get("uploader", "Unknown")
@@ -293,7 +430,7 @@ def main() -> int:
         f"URL     : {webpage_url}\n"
         f"{'-' * 60}\n\n"
     )
-    transcript_text = header + body + "\n"
+    transcript_text = header + (body or "") + "\n"
 
     # Organize: <root>/<channel>/<title>_<videoid>/
     root = Path(args.root).expanduser()
@@ -304,7 +441,8 @@ def main() -> int:
     transcript_path = out_dir / "transcript.txt"
     meta_path = out_dir / "metadata.json"
 
-    transcript_path.write_text(transcript_text, encoding="utf-8")
+    if body is not None:
+        transcript_path.write_text(transcript_text, encoding="utf-8")
     meta_path.write_text(
         json.dumps(
             {
@@ -315,8 +453,9 @@ def main() -> int:
                 "url": webpage_url,
                 "upload_date": info.get("upload_date"),
                 "view_count": info.get("view_count"),
-                "language": info.get("language") or chosen_lang,
-                "subtitle_language": chosen_lang,
+                "language": info.get("language") or text_lang or chosen_lang,
+                "subtitle_language": text_lang if body is not None else None,
+                "transcript_source": source,
             },
             indent=2,
             ensure_ascii=False,
@@ -325,11 +464,33 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    print(f"Saved to: {out_dir}", file=sys.stderr)
-    print(f"  - {transcript_path.name}", file=sys.stderr)
-    print(f"  - {meta_path.name}", file=sys.stderr)
+    written = [meta_path]
+    if body is not None:
+        written.insert(0, transcript_path)
 
-    if args.stdout:
+    if args.frames:
+        print("Downloading video for frame analysis...", file=sys.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                video = download_video(args.url, Path(tmp), cookies_browser)
+                written += visual.analyze_video(
+                    video,
+                    out_dir,
+                    interval=args.frame_interval,
+                    n_colors=args.colors,
+                    title=title,
+                    url=webpage_url,
+                    cues=cues,
+                )
+            except Exception as e:
+                print(f"Error during frame analysis: {e}", file=sys.stderr)
+                return 1
+
+    print(f"Saved to: {out_dir}", file=sys.stderr)
+    for path in written:
+        print(f"  - {path.name}", file=sys.stderr)
+
+    if args.stdout and body is not None:
         sys.stdout.write(transcript_text)
 
     return 0
