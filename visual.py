@@ -188,6 +188,26 @@ def write_storyboard(
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def rebuild_storyboard(
+    out_dir: Path,
+    *,
+    interval: float,
+    title: str,
+    url: str,
+    cues: list[tuple[float, str]],
+) -> Path | None:
+    """Rewrite storyboard.md from frames already on disk, without downloading the video again."""
+    paths = sorted((out_dir / "frames").glob("t_*.jpg"))
+    if not paths:
+        return None
+    # File names are truncated to whole seconds; sample_frames places frame k at interval/2 + k*interval
+    frames = [(interval / 2 + k * interval, p) for k, p in enumerate(paths)]
+    sheets = sorted(out_dir.glob("contact_sheet*.jpg"))
+    storyboard = out_dir / "storyboard.md"
+    write_storyboard(storyboard, frames, cues, interval, title, url, sheets)
+    return storyboard
+
+
 def analyze_video(
     video: Path,
     out_dir: Path,

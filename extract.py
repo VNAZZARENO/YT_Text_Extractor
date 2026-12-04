@@ -148,7 +148,10 @@ def fetch_subtitles(
             "skip_download": True,
             "writesubtitles": True,
             "writeautomaticsub": True,
-            "subtitleslangs": [lang, f"{lang}.*", f"{lang}-orig"],
+            # Regional or script variants (en-US, pt-BR, zh-Hans) start with a capital;
+            # yt-dlp names machine translations "<target>-<source>" in lower case (en-de)
+            # and matches case-insensitively, hence the scoped (?-i:).
+            "subtitleslangs": [lang, f"(?-i:{lang}-[A-Z].*)", f"{lang}-orig"],
             "subtitlesformat": "vtt",
             "outtmpl": str(outdir / "%(id)s.%(ext)s"),
             "sleep_interval_subtitles": 1,
@@ -182,7 +185,7 @@ def download_video(
     opts = _build_ydl_opts(
         cookies_browser,
         {
-            "format": f"bv*[height<={h}][ext=mp4]/bv*[height<={h}]/b[height<={h}]",
+            "format": f"bv*[height<={h}][ext=mp4]/bv*[height<={h}]/b[height<={h}]/bv*/b",
             "outtmpl": str(outdir / "%(id)s.%(ext)s"),
         },
     )
@@ -330,6 +333,11 @@ def main() -> int:
     )
     ap.add_argument("--stdout", action="store_true", help="Also print transcript to stdout")
     ap.add_argument(
+        "--json",
+        action="store_true",
+        help="Print one JSON object on stdout (output folder, written files, metadata), for calling tools.",
+    )
+    ap.add_argument(
         "--cookies-from-browser",
         default="chrome",
         help="Browser to load cookies from (chrome, firefox, brave, edge, ...) or 'none' to disable. Helps avoid 429s.",
@@ -384,7 +392,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         try:
-            info, vtt = fetch_subtitles(args.url, chosen_lang, tmpdir, cookies_browser)
+            if probe.get("subtitles") or probe.get("automatic_captions"):
+                info, vtt = fetch_subtitles(args.url, chosen_lang, tmpdir, cookies_browser)
+            else:
+                # Nothing to fetch: skip a request (matters on rate-limited sites like Instagram)
+                info, vtt = probe, None
         except Exception as e:
             print(f"Error fetching subtitles: {e}", file=sys.stderr)
             if not (args.frames or args.transcribe):
@@ -443,28 +455,29 @@ def main() -> int:
 
     if body is not None:
         transcript_path.write_text(transcript_text, encoding="utf-8")
-    meta_path.write_text(
-        json.dumps(
-            {
-                "id": video_id,
-                "title": title,
-                "channel": channel,
-                "duration": duration,
-                "url": webpage_url,
-                "upload_date": info.get("upload_date"),
-                "view_count": info.get("view_count"),
-                "language": info.get("language") or text_lang or chosen_lang,
-                "subtitle_language": text_lang if body is not None else None,
-                "transcript_source": source,
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    metadata = {
+        "id": video_id,
+        "title": title,
+        "channel": channel,
+        "duration": duration,
+        "url": webpage_url,
+        "upload_date": info.get("upload_date"),
+        "view_count": info.get("view_count"),
+        "language": info.get("language") or text_lang or chosen_lang,
+        "subtitle_language": text_lang if body is not None else None,
+        "transcript_source": source,
+    }
+    meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     written = [meta_path]
+    if cues:
+        # Timed lines without frames, so callers can timestamp quotes
+        cues_path = out_dir / "cues.json"
+        cues_path.write_text(
+            json.dumps([[round(t, 2), text] for t, text in cues], ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        written.append(cues_path)
     if body is not None:
         written.insert(0, transcript_path)
 
@@ -485,12 +498,27 @@ def main() -> int:
             except Exception as e:
                 print(f"Error during frame analysis: {e}", file=sys.stderr)
                 return 1
+    elif cues:
+        # Frames from an earlier --frames run: refresh the storyboard text in place
+        storyboard = visual.rebuild_storyboard(
+            out_dir, interval=args.frame_interval, title=title, url=webpage_url, cues=cues
+        )
+        if storyboard:
+            written.append(storyboard)
 
     print(f"Saved to: {out_dir}", file=sys.stderr)
     for path in written:
         print(f"  - {path.name}", file=sys.stderr)
 
-    if args.stdout and body is not None:
+    if args.json:
+        result = {
+            "dir": str(out_dir),
+            "files": {p.name: str(p) for p in written},
+            "has_transcript": body is not None,
+            "metadata": metadata,
+        }
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    elif args.stdout and body is not None:
         sys.stdout.write(transcript_text)
 
     return 0
