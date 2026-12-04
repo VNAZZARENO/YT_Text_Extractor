@@ -3,13 +3,20 @@ name = "yt-extract"
 version = "1.0.0"
 description = "Transcript, cues, images et storyboard d'une vidéo YouTube (ou Instagram), pour tous les outils du poste."
 requires-python = ">=3.12"
+# Socle : sous-titres, images, storyboard. C'est ce qu'installent les serveurs (requirements.txt).
 dependencies = [
     "yt-dlp[default]>=2026.8.19",
-    "faster-whisper>=1.2.1",
     "numpy>=2.0",
     "pillow>=12.0",
+]
+
+# Poste : transcription locale (--transcribe) et cookies de Chrome. Installé par défaut avec uv sync.
+[dependency-groups]
+poste = [
+    "faster-whisper>=1.2.1",
     "secretstorage>=3.5.0",
 ]
 
 [tool.uv]
 package = false
+default-groups = ["poste"]

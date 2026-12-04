@@ -1,0 +1,38 @@
+# Socle pour un serveur (sous-titres, images, storyboard), sans transcription ni cookies. Généré par :
+#   uv export --no-default-groups --no-hashes --no-header --no-emit-project -o requirements.txt
+brotli==1.2.1 ; implementation_name == 'cpython' and sys_platform != 'ios'
+    # via yt-dlp
+brotlicffi==1.2.1.0 ; implementation_name != 'cpython'
+    # via yt-dlp
+certifi==2026.11.20
+    # via
+    #   requests
+    #   yt-dlp
+cffi==2.1.1 ; implementation_name != 'cpython'
+    # via brotlicffi
+charset-normalizer==3.5.3
+    # via requests
+idna==3.21
+    # via requests
+mutagen==1.48.1
+    # via yt-dlp
+numpy==2.5.5
+    # via yt-extract
+pillow==13.0.0
+    # via yt-extract
+pycparser==3.12 ; implementation_name != 'PyPy' and implementation_name != 'cpython'
+    # via cffi
+pycryptodomex==3.24.2
+    # via yt-dlp
+requests==2.34.2
+    # via yt-dlp
+urllib3==2.8.0
+    # via
+    #   requests
+    #   yt-dlp
+websockets==17.4
+    # via yt-dlp
+yt-dlp==2026.11.23
+    # via yt-extract
+yt-dlp-ejs==0.8.0
+    # via yt-dlp

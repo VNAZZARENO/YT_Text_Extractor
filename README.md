@@ -16,6 +16,7 @@ yt-extract URL --frames                 # plus images, planche contact, palette,
 yt-extract URL --frames --frame-interval 3
 yt-extract URL --root ~/mon-outil/data  # rangé ailleurs que dans ~/yt-extract/transcripts
 yt-extract URL --json                   # un objet JSON sur la sortie standard (voir plus bas)
+yt-extract URL --strict-sites           # seulement une vidéo YouTube ou un post Instagram (serveurs)
 yt-extract corpus Charles_Liu           # fusionne les transcripts d'une chaîne dans corpus.md
 ```
 
@@ -60,17 +61,22 @@ execFile("yt-extract", [url, "--json"], (err, stdout) => {
 });
 ```
 
+Un serveur qui reçoit des liens d'un tiers (un client, un mail) passe `--strict-sites --cookies-from-browser none` : seuls une vidéo YouTube (Short et youtu.be compris) et un post Instagram sont acceptés. Sans ce mode, l'extracteur générique de yt-dlp ouvrirait n'importe quelle adresse, y compris une adresse interne. Une playlist ou une chaîne entière est refusée aussi.
+
 Un service lancé par systemd ou cron n'a pas toujours `~/.local/bin` dans son PATH : passer alors le chemin complet `/home/vincent/.local/bin/yt-extract`.
 
 Codes de sortie : `0` fait, `1` erreur (vidéo introuvable, réseau, 429 persistant), `2` aucun sous-titre dans la langue voulue et ni `--transcribe` ni `--frames` demandés. Les messages vont sur la sortie d'erreur.
 
 ## Installation
 
-Python 3.12 sous uv (`pyproject.toml`, `uv.lock`). Après un `git pull` ou pour mettre yt-dlp à jour quand YouTube change :
+Python 3.12 sous uv (`pyproject.toml`, `uv.lock`). Le groupe `poste` (faster-whisper pour `--transcribe`, secretstorage pour les cookies de Chrome) s'installe par défaut. Un serveur installe seulement le socle, par `pip install -r requirements.txt` (150 Mo au lieu de 430) : sous-titres, images et storyboard, sans transcription.
+
+Après un `git pull` ou pour mettre yt-dlp à jour quand YouTube change :
 
 ```bash
 cd ~/yt-extract && uv sync              # remet le venv d'aplomb
 cd ~/yt-extract && uv lock --upgrade-package yt-dlp && uv sync
+uv export --no-default-groups --no-hashes --no-header --no-emit-project -o requirements.txt   # puis remettre les deux lignes d'en-tête
 ```
 
 Il faut aussi `ffmpeg` (images et transcription) et Node ou Deno (yt-dlp s'en sert pour les défis JavaScript de YouTube, avec `yt-dlp-ejs`).
@@ -82,3 +88,4 @@ Il faut aussi `ffmpeg` (images et transcription) et Node ou Deno (yt-dlp s'en se
 | `~/perso/brief-auto` | Collecte des vidéos d'essai et de guides d'achat (`brief/collect.py`, variable `YT_EXTRACTOR`) |
 | Skills `accent-colour`, `component-climbs`, `design-references`, `design-vocabulary`, `hero-backgrounds` | Sources dans `transcripts/Charles_Liu/` et `transcripts/Alex_Yates/` |
 | `~/perso/echolocate` | Transcript et images de la vidéo d'origine |
+| `~/juggle` | Outil `read_video` de l'assistant (module `videos`) : installé avec chaque version sur les machines, en mode strict et sans cookies |

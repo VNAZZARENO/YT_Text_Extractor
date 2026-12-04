@@ -19,6 +19,11 @@ import visual
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_ROOT = SCRIPT_DIR / "transcripts"
 
+# Set by --strict-sites: yt-dlp extractor names allowed (single YouTube videos and Instagram posts).
+# Without it the generic extractor would fetch any URL, internal addresses included.
+STRICT_EXTRACTORS = ["youtube", "instagram"]
+_allowed_extractors: list[str] | None = None
+
 
 def _detect_js_runtime() -> dict | None:
     """Find a JS runtime (deno or node) yt-dlp can use for YouTube extraction."""
@@ -60,6 +65,8 @@ def _build_ydl_opts(cookies_browser: str | None, extra: dict | None = None) -> d
         opts["js_runtimes"] = runtime
     if cookies_browser:
         opts["cookiesfrombrowser"] = (cookies_browser,)
+    if _allowed_extractors:
+        opts["allowed_extractors"] = _allowed_extractors
     if extra:
         opts.update(extra)
     return opts
@@ -333,6 +340,11 @@ def main() -> int:
     )
     ap.add_argument("--stdout", action="store_true", help="Also print transcript to stdout")
     ap.add_argument(
+        "--strict-sites",
+        action="store_true",
+        help="Accept only single YouTube videos and Instagram posts (for servers handling links from third parties).",
+    )
+    ap.add_argument(
         "--json",
         action="store_true",
         help="Print one JSON object on stdout (output folder, written files, metadata), for calling tools.",
@@ -370,6 +382,10 @@ def main() -> int:
         help=f"faster-whisper model size: tiny, base, small, medium, large-v3 (default: {transcribe.DEFAULT_MODEL})",
     )
     args = ap.parse_args()
+
+    global _allowed_extractors
+    if args.strict_sites:
+        _allowed_extractors = STRICT_EXTRACTORS
 
     if args.frames:
         try:
