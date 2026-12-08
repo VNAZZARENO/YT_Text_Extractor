@@ -13,6 +13,7 @@ yt-extract URL                          # sous-titres de la langue de la vidéo
 yt-extract URL --lang fr                # langue imposée
 yt-extract URL --transcribe             # sans sous-titres : audio transcrit en local (faster-whisper)
 yt-extract URL --json --audio-out       # sans sous-titres : piste audio gardée (audio.<ext>) pour la transcrire ailleurs ; --audio-max-seconds N la refuse au-delà
+yt-extract URL --json --video-out       # copie de la vidéo avec le son (video.<ext>, 720p au plus) pour en tirer images et transcription ; --video-max-seconds N : pas de copie au-delà
 yt-extract URL --frames                 # plus images, planche contact, palette, storyboard
 yt-extract URL --frames --frame-interval 3
 yt-extract URL --root ~/mon-outil/data  # rangé ailleurs que dans ~/yt-extract/transcripts

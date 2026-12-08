@@ -203,6 +203,25 @@ def download_video(
     return candidates[0]
 
 
+def download_media(url: str, outdir: Path, cookies_browser: str | None = None, max_height: int = 720) -> Path:
+    """Download the video with its sound (720p at most, 300 MB at most), for a caller that reads frames and transcribes."""
+    h = max_height
+    opts = _build_ydl_opts(
+        cookies_browser,
+        {
+            "format": f"bv*[height<={h}]+ba/b[height<={h}]/b",
+            "outtmpl": str(outdir / "%(id)s.media.%(ext)s"),
+            "merge_output_format": "mp4",
+            "max_filesize": 300 * 1024 * 1024,
+        },
+    )
+    info = _run_with_cookie_fallback(opts, url, download=True)
+    candidates = [p for p in outdir.glob(f"{info['id']}.media.*") if p.suffix != ".part"]
+    if not candidates:
+        raise RuntimeError("media download produced no file")
+    return candidates[0]
+
+
 def download_audio(url: str, outdir: Path, cookies_browser: str | None = None) -> Path:
     """Download the audio-only stream, for speech-to-text when no subtitles exist."""
     opts = _build_ydl_opts(
@@ -388,6 +407,17 @@ def main() -> int:
         help="With --audio-out: skip the audio (exit code 2) when the video is longer than this.",
     )
     ap.add_argument(
+        "--video-out",
+        action="store_true",
+        help="Keep a copy of the video with its sound (video.<ext>, 720p at most) for the caller (frames, speech-to-text). Without subtitles, exits 0 with the video instead of code 2.",
+    )
+    ap.add_argument(
+        "--video-max-seconds",
+        type=float,
+        default=None,
+        help="With --video-out: no video copy when the video is longer than this.",
+    )
+    ap.add_argument(
         "--whisper-model",
         default=transcribe.DEFAULT_MODEL,
         help=f"faster-whisper model size: tiny, base, small, medium, large-v3 (default: {transcribe.DEFAULT_MODEL})",
@@ -412,6 +442,19 @@ def main() -> int:
     except Exception as e:
         print(f"Error probing video metadata: {e}", file=sys.stderr)
         return 1
+
+    video_kept = None
+    if args.video_out:
+        length = probe.get("duration")
+        if args.video_max_seconds and isinstance(length, (int, float)) and length > args.video_max_seconds:
+            print(f"Video too long for a copy ({length:.0f} s > {args.video_max_seconds:.0f} s).", file=sys.stderr)
+        else:
+            staging = Path(tempfile.mkdtemp(prefix="yt-media-"))
+            try:
+                video_kept = download_media(args.url, staging, cookies_browser)
+            except Exception as e:
+                print(f"Error downloading video copy: {e}", file=sys.stderr)
+                shutil.rmtree(staging, ignore_errors=True)
 
     chosen_lang = pick_subtitle_lang(probe, args.lang)
     print(f"Subtitle language: {chosen_lang}", file=sys.stderr)
@@ -450,6 +493,9 @@ def main() -> int:
                     print(f"Error during transcription: {e}", file=sys.stderr)
                     if not args.frames:
                         return 1
+            elif video_kept is not None:
+                # The caller transcribes the sound of the kept video
+                body, cues = None, []
             elif args.audio_out:
                 length = probe.get("duration")
                 if args.audio_max_seconds and isinstance(length, (int, float)) and length > args.audio_max_seconds:
@@ -512,6 +558,11 @@ def main() -> int:
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     written = [meta_path]
+    if video_kept is not None:
+        video_path = out_dir / f"video{video_kept.suffix}"
+        shutil.move(str(video_kept), video_path)
+        shutil.rmtree(video_kept.parent, ignore_errors=True)
+        written.append(video_path)
     if audio_bytes is not None:
         # Audio track for the caller's own speech-to-text (--audio-out)
         audio_path = out_dir / f"audio{audio_suffix}"
@@ -563,6 +614,7 @@ def main() -> int:
             "files": {p.name: str(p) for p in written},
             "has_transcript": body is not None,
             "audio": next((str(p) for p in written if p.name.startswith("audio.")), None),
+            "video": next((str(p) for p in written if p.name.startswith("video.")), None),
             "metadata": metadata,
         }
         sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
