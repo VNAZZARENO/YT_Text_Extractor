@@ -377,6 +377,17 @@ def main() -> int:
         help="When no subtitles exist, download the audio and transcribe it locally with faster-whisper.",
     )
     ap.add_argument(
+        "--audio-out",
+        action="store_true",
+        help="When no subtitles exist, save the audio track (audio.<ext>) for the caller to transcribe, instead of exiting with code 2.",
+    )
+    ap.add_argument(
+        "--audio-max-seconds",
+        type=float,
+        default=None,
+        help="With --audio-out: skip the audio (exit code 2) when the video is longer than this.",
+    )
+    ap.add_argument(
         "--whisper-model",
         default=transcribe.DEFAULT_MODEL,
         help=f"faster-whisper model size: tiny, base, small, medium, large-v3 (default: {transcribe.DEFAULT_MODEL})",
@@ -405,6 +416,7 @@ def main() -> int:
     chosen_lang = pick_subtitle_lang(probe, args.lang)
     print(f"Subtitle language: {chosen_lang}", file=sys.stderr)
 
+    audio_bytes, audio_suffix = None, None
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         try:
@@ -438,6 +450,20 @@ def main() -> int:
                     print(f"Error during transcription: {e}", file=sys.stderr)
                     if not args.frames:
                         return 1
+            elif args.audio_out:
+                length = probe.get("duration")
+                if args.audio_max_seconds and isinstance(length, (int, float)) and length > args.audio_max_seconds:
+                    print(f"Video too long for audio ({length:.0f} s > {args.audio_max_seconds:.0f} s).", file=sys.stderr)
+                    return 2
+                try:
+                    audio_tmp = download_audio(args.url, tmpdir, cookies_browser)
+                    audio_kept = audio_tmp.with_name(f"audio{audio_tmp.suffix}")
+                    audio_tmp.rename(audio_kept)
+                    audio_bytes = audio_kept.read_bytes()
+                    audio_suffix = audio_kept.suffix
+                except Exception as e:
+                    print(f"Error downloading audio: {e}", file=sys.stderr)
+                    return 1
             elif not args.frames:
                 return 2
         else:
@@ -486,6 +512,11 @@ def main() -> int:
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     written = [meta_path]
+    if audio_bytes is not None:
+        # Audio track for the caller's own speech-to-text (--audio-out)
+        audio_path = out_dir / f"audio{audio_suffix}"
+        audio_path.write_bytes(audio_bytes)
+        written.append(audio_path)
     if cues:
         # Timed lines without frames, so callers can timestamp quotes
         cues_path = out_dir / "cues.json"
@@ -531,6 +562,7 @@ def main() -> int:
             "dir": str(out_dir),
             "files": {p.name: str(p) for p in written},
             "has_transcript": body is not None,
+            "audio": next((str(p) for p in written if p.name.startswith("audio.")), None),
             "metadata": metadata,
         }
         sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
